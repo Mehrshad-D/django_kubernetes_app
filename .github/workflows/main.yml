@@ -130,22 +130,49 @@ jobs:
           with open(sys.argv[1], 'wb') as output:
               output.write(os.urandom(2 * 1024 * 1024))
           PY
+          /app/venv/bin/python3 - "$comparison_dir/payload.bin" <<'PY'
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
 
-          echo "external_upload_comparison_payload_mib=2"
-          for endpoint in \
-            'https://speedme.ir/backend/empty.php' \
-            'https://fastme.ir/backend/empty.php' \
-            'https://st.bardia.tech/backend/empty.php'; do
-            echo "external_upload_comparison_endpoint=$endpoint"
-            set +e
-            curl_output=$(curl --http1.1 --connect-timeout 10 --max-time 90 \
-              --silent --show-error --output /dev/null \
-              --write-out 'http_code=%{http_code} time_total=%{time_total} upload_speed_bytes_per_sec=%{speed_upload}' \
-              --request POST --data-binary "@$comparison_dir/payload.bin" "$endpoint" 2>&1)
-            curl_status=$?
-            set -e
-            echo "external_upload_comparison_curl_status=$curl_status $curl_output"
-          done
+          payload_path = sys.argv[1]
+          with open(payload_path, 'rb') as source:
+              payload = source.read()
+          print('external_upload_comparison_payload_mib=2')
+
+          endpoints = (
+              'https://speedme.ir/backend/empty.php',
+              'https://fastme.ir/backend/empty.php',
+              'https://st.bardia.tech/backend/empty.php',
+          )
+          for endpoint in endpoints:
+              print(f'external_upload_comparison_endpoint={endpoint}')
+              started = time.perf_counter()
+              try:
+                  response = urllib.request.urlopen(
+                      urllib.request.Request(
+                          endpoint,
+                          data=payload,
+                          headers={'Content-Type': 'application/octet-stream'},
+                          method='POST',
+                      ),
+                      timeout=90,
+                  )
+                  status = response.status
+                  response.read()
+              except urllib.error.HTTPError as error:
+                  status = error.code
+                  error.read()
+              except Exception as error:
+                  status = 'error'
+                  print(f'external_upload_comparison_error={type(error).__name__}: {error}')
+              elapsed = time.perf_counter() - started
+              speed = (len(payload) / 1024 / 1024) / elapsed if elapsed else 0
+              print(f'external_upload_comparison_status={status}')
+              print(f'external_upload_comparison_seconds={elapsed:.3f}')
+              print(f'external_upload_comparison_mib_per_second={speed:.3f}')
+          PY
 
   darkube_deploy_django-github_dehghanimehrshad82-repo-test_hamravesh-c13:
     container: hamravesh/darkube-cli:v1.1
