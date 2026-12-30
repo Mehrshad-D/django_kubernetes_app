@@ -114,8 +114,38 @@ jobs:
               echo "::warning::temporary registry probe tag cleanup failed: $probe_image"
           else
             echo "::warning::registry upload probe failed with exit code $append_status"
-          fi
-          exit 0
+           fi
+           exit 0
+
+      - name: External Iran upload comparison
+        continue-on-error: true
+        run: |
+          set -u
+          comparison_dir=$(mktemp -d)
+          trap 'rm -rf "$comparison_dir"' EXIT
+          /app/venv/bin/python3 - "$comparison_dir/payload.bin" <<'PY'
+          import os
+          import sys
+
+          with open(sys.argv[1], 'wb') as output:
+              output.write(os.urandom(2 * 1024 * 1024))
+          PY
+
+          echo "external_upload_comparison_payload_mib=2"
+          for endpoint in \
+            'https://speedme.ir/backend/empty.php' \
+            'https://fastme.ir/backend/empty.php' \
+            'https://st.bardia.tech/backend/empty.php'; do
+            echo "external_upload_comparison_endpoint=$endpoint"
+            set +e
+            curl_output=$(curl --http1.1 --connect-timeout 10 --max-time 90 \
+              --silent --show-error --output /dev/null \
+              --write-out 'http_code=%{http_code} time_total=%{time_total} upload_speed_bytes_per_sec=%{speed_upload}' \
+              --request POST --data-binary "@$comparison_dir/payload.bin" "$endpoint" 2>&1)
+            curl_status=$?
+            set -e
+            echo "external_upload_comparison_curl_status=$curl_status $curl_output"
+          done
 
   darkube_deploy_django-github_dehghanimehrshad82-repo-test_hamravesh-c13:
     container: hamravesh/darkube-cli:v1.1
