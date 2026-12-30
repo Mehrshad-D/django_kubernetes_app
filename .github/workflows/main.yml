@@ -118,6 +118,7 @@ jobs:
            exit 0
 
       - name: External Iran upload comparison
+        if: always()
         continue-on-error: true
         run: |
           set -u
