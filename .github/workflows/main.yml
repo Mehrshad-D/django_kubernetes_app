@@ -45,7 +45,7 @@ jobs:
           DOCKER_AUTH_CONFIG: ${{ secrets.DOCKER_AUTH_CONFIG }}
         run: |
           set -eu
-          build_push_start_ns=$(date +%s%N)
+          build_push_start=$(date +%s)
           echo "darkube_build_push_start=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
           darkube build \
             --push \
@@ -55,9 +55,9 @@ jobs:
             --workdir . \
             --file ./Dockerfile \
             --build-context .
-          build_push_end_ns=$(date +%s%N)
+          build_push_end=$(date +%s)
           echo "darkube_build_push_end=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-          awk "BEGIN {printf \"darkube_build_push_seconds=%.3f\\n\", ($build_push_end_ns-$build_push_start_ns)/1000000000}"
+          echo "darkube_build_push_seconds=$((build_push_end-build_push_start))"
 
       - name: Registry uncached upload timing probe
         env:
@@ -89,17 +89,24 @@ jobs:
           probe_image="$IMAGE_NAME:$probe_tag"
           echo "registry_upload_probe_layer_mib=8"
           echo "registry_upload_probe_start=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-          probe_start_ns=$(date +%s%N)
-          /usr/local/bin/crane append \
+          probe_start=$(date +%s)
+          set +e
+          crane_output=$(/usr/local/bin/crane append \
             --base "$base_image" \
             --new_layer "$layer_tar" \
-            --new_tag "$probe_image"
+            --new_tag "$probe_image" 2>&1)
           append_status=$?
-          probe_end_ns=$(date +%s%N)
+          set -e
+          printf '%s\n' "$crane_output"
+          probe_end=$(date +%s)
 
           if [ "$append_status" -eq 0 ]; then
-            elapsed=$(awk "BEGIN {printf \"%.3f\", ($probe_end_ns-$probe_start_ns)/1000000000}")
-            mib_per_second=$(awk "BEGIN {if ($elapsed > 0) printf \"%.3f\", 8/$elapsed; else print \"0\"}")
+            elapsed=$((probe_end-probe_start))
+            if [ "$elapsed" -gt 0 ]; then
+              mib_per_second=$(awk "BEGIN {printf \"%.3f\", 8/$elapsed}")
+            else
+              mib_per_second='at_least_8'
+            fi
             echo "registry_upload_probe_seconds=$elapsed"
             echo "registry_upload_probe_approx_mib_per_second=$mib_per_second"
             echo "registry_upload_probe_end=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
