@@ -13,10 +13,40 @@ jobs:
       - name: Checkout commit
         uses: actions/checkout@v4
 
+      - name: Registry control-plane timing
+        run: |
+          set -eu
+          echo "registry_dns_check=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          getent ahostsv4 registry.hamdocker.ir | head -1
+          /app/venv/bin/python3 - <<'PY'
+          import time
+          import urllib.error
+          import urllib.request
+
+          started = time.perf_counter()
+          status = None
+          try:
+              urllib.request.urlopen(
+                  urllib.request.Request('https://registry.hamdocker.ir/v2/'),
+                  timeout=30,
+              )
+              status = 200
+          except urllib.error.HTTPError as error:
+              status = error.code
+          elapsed = time.perf_counter() - started
+          print(f'registry_v2_status={status}')
+          print(f'registry_v2_seconds={elapsed:.3f}')
+          if status != 401:
+              raise SystemExit(f'unexpected registry status: {status}')
+          PY
+
       - name: Darkube CLI build & push
         env:
           DOCKER_AUTH_CONFIG: ${{ secrets.DOCKER_AUTH_CONFIG }}
         run: |
+          set -eu
+          build_push_start_ns=$(date +%s%N)
+          echo "darkube_build_push_start=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
           darkube build \
             --push \
             -t "$IMAGE_NAME:${GITHUB_SHA:0:7}" \
@@ -25,6 +55,60 @@ jobs:
             --workdir . \
             --file ./Dockerfile \
             --build-context .
+          build_push_end_ns=$(date +%s%N)
+          echo "darkube_build_push_end=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          awk "BEGIN {printf \"darkube_build_push_seconds=%.3f\\n\", ($build_push_end_ns-$build_push_start_ns)/1000000000}"
+
+      - name: Registry uncached upload timing probe
+        env:
+          DOCKER_AUTH_CONFIG: ${{ secrets.DOCKER_AUTH_CONFIG }}
+        continue-on-error: true
+        run: |
+          set -u
+          probe_dir=$(mktemp -d)
+          trap 'rm -rf "$probe_dir"' EXIT
+
+          auth_dir="$probe_dir/docker-config"
+          mkdir -p "$auth_dir"
+          printf '%s' "$DOCKER_AUTH_CONFIG" > "$auth_dir/config.json"
+          export DOCKER_CONFIG="$auth_dir"
+
+          layer_file="$probe_dir/probe-layer.bin"
+          layer_tar="$probe_dir/probe-layer.tar"
+          /app/venv/bin/python3 - "$layer_file" <<'PY'
+          import os
+          import sys
+
+          with open(sys.argv[1], 'wb') as output:
+              output.write(os.urandom(8 * 1024 * 1024))
+          PY
+          tar -C "$probe_dir" -cf "$layer_tar" "$(basename "$layer_file")"
+
+          base_image="$IMAGE_NAME:${GITHUB_REF_NAME}"
+          probe_tag="push-speed-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          probe_image="$IMAGE_NAME:$probe_tag"
+          echo "registry_upload_probe_layer_mib=8"
+          echo "registry_upload_probe_start=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          probe_start_ns=$(date +%s%N)
+          /usr/local/bin/crane append \
+            --base "$base_image" \
+            --new_layer "$layer_tar" \
+            --new_tag "$probe_image"
+          append_status=$?
+          probe_end_ns=$(date +%s%N)
+
+          if [ "$append_status" -eq 0 ]; then
+            elapsed=$(awk "BEGIN {printf \"%.3f\", ($probe_end_ns-$probe_start_ns)/1000000000}")
+            mib_per_second=$(awk "BEGIN {if ($elapsed > 0) printf \"%.3f\", 8/$elapsed; else print \"0\"}")
+            echo "registry_upload_probe_seconds=$elapsed"
+            echo "registry_upload_probe_approx_mib_per_second=$mib_per_second"
+            echo "registry_upload_probe_end=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            /usr/local/bin/crane delete "$probe_image" >/dev/null 2>&1 || \
+              echo "::warning::temporary registry probe tag cleanup failed: $probe_image"
+          else
+            echo "::warning::registry upload probe failed with exit code $append_status"
+          fi
+          exit 0
 
   darkube_deploy_django-github_dehghanimehrshad82-repo-test_hamravesh-c13:
     container: hamravesh/darkube-cli:v1.1
